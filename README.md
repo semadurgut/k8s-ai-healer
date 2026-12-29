@@ -1,135 +1,71 @@
 # k8s-ai-healer
-// TODO(user): Add simple overview of use/purpose
 
-## Description
-// TODO(user): An in-depth paragraph about your project and overview of use
+**k8s-ai-healer**, Kubernetes kümelerinde `CrashLoopBackOff` veya yüksek yeniden başlatma (`RestartCount`) döngüsüne giren podları otomatik tespit eden, konteyner loglarını ve Kubernetes olaylarını toplayarak **Gemini LLM** ile kök neden analizi (RCA) yapan ve politika bazlı otomatik iyileştirme (Self-Healing) uygulayan Kubebuilder tabanlı bir Kubernetes Operatörüdür.
 
-## Getting Started
+## Mimari
 
-### Prerequisites
-- go version v1.24.6+
-- docker version 17.03+.
-- kubectl version v1.11.3+.
-- Access to a Kubernetes v1.11.3+ cluster.
-
-### To Deploy on the cluster
-**Build and push your image to the location specified by `IMG`:**
-
-```sh
-make docker-build docker-push IMG=<some-registry>/k8s-ai-healer:tag
+```mermaid
+flowchart LR
+    HP[HealingPolicy CRD] -->|Spec: TargetNamespace, Threshold, AutoHeal| CTRL[k8s-ai-healer Controller]
+    CTRL -->|Watch & List Pods| K8S[(Kubernetes API)]
+    K8S -->|Logs & Events| COL[Diagnostics Collector]
+    COL --> RCA{RCA Engine}
+    RCA -->|GEMINI_API_KEY via Secret| LLM[Gemini API]
+    RCA -->|Graceful Fallback| HEUR[Heuristic RCA]
+    LLM --> CTRL
+    HEUR --> CTRL
+    CTRL -->|Delete Unhealthy Pod & Update Status| K8S
+    CTRL -->|/metrics :8080| PROM[Prometheus]
+    PROM --> GRAF[Grafana Dashboard]
 ```
 
-**NOTE:** This image ought to be published in the personal registry you specified.
-And it is required to have access to pull the image from the working environment.
-Make sure you have the proper permission to the registry if the above commands don’t work.
+## Temel Özellikler
 
-**Install the CRDs into the cluster:**
+* **Bildirimsel Politika Yönetimi (`HealingPolicy` CRD):** İzlenecek namespace, yeniden başlatma eşiği (`restartThreshold`), otomatik onarım anahtarı (`autoHeal`) ve LLM modeli (`llmModel`) YAML üzerinden yönetilir.
+* **Kapsamlı Teşhis Toplama:** Çöken konteynerin bir önceki oturum logları (`Previous: true`), çıkış kodları (`ExitCode`) ve son Kubernetes `Event` kayıtları otomatik toplanır.
+* **Yedekli Kök Neden Analizi (LLM + Heuristic Fallback):** Canlı teşhis için Gemini REST API kullanılır; API anahtarı yoksa veya dış ağ erişilemezse sistem kesintiye uğramadan kural tabanlı `Heuristic RCA` motoruna düşer.
+* **Cooldown Koruması:** Aynı politika üzerinde 30 saniyelik bekleme penceresi uygulayarak API fırtınalarını (API storm) ve ardışık gereksiz müdahaleleri engeller.
+* **Gözlemlenebilirlik (Observability):** Özel Prometheus metrikleri (`k8s_ai_healer_unhealthy_pods_detected_total`, `k8s_ai_healer_healing_actions_total`, `k8s_ai_healer_rca_requests_total`, `k8s_ai_healer_rca_duration_seconds`) ve otomatik yapılandırılmış Grafana panosu içerir.
 
-```sh
-make install
+## Hızlı Kurulum (Kind)
+
+### 1. İmajı Derle ve Kümeye Yükle
+```bash
+make manifests
+make docker-build IMG=k8s-ai-healer:v0.1.0
+kind load docker-image k8s-ai-healer:v0.1.0 --name self-healing-lab
 ```
 
-**Deploy the Manager to the cluster with the image specified by `IMG`:**
+### 2. Namespace, Secret ve Operatörü Dağıt
+```bash
+kubectl create namespace k8s-ai-healer-system --dry-run=client -o yaml | kubectl apply -f -
 
-```sh
-make deploy IMG=<some-registry>/k8s-ai-healer:tag
+kubectl create secret generic gemini-api-secret \
+  -n k8s-ai-healer-system \
+  --from-literal=GEMINI_API_KEY="YOUR_GEMINI_API_KEY" \
+  --dry-run=client -o yaml | kubectl apply -f -
+
+make deploy IMG=k8s-ai-healer:v0.1.0
 ```
 
-> **NOTE**: If you encounter RBAC errors, you may need to grant yourself cluster-admin
-privileges or be logged in as admin.
-
-**Create instances of your solution**
-You can apply the samples (examples) from the config/sample:
-
-```sh
-kubectl apply -k config/samples/
+### 3. İzleme Yığınını (Prometheus & Grafana) Kur
+```bash
+kubectl apply -f config/monitoring/monitoring-stack.yaml
+kubectl port-forward -n monitoring svc/grafana 3000:3000
 ```
+Tarayıcıdan `http://localhost:3000` adresine (`admin` / `admin`) erişerek canlı paneli açın.
 
->**NOTE**: Ensure that the samples has default values to test it out.
-
-### To Uninstall
-**Delete the instances (CRs) from the cluster:**
-
-```sh
-kubectl delete -k config/samples/
+### 4. Örnek Politika ve Kaos Testi
+```bash
+kubectl apply -f config/samples/ops_v1alpha1_healingpolicy.yaml
+kubectl apply -f config/samples/chaos-crash-deployment.yaml
 ```
-
-**Delete the APIs(CRDs) from the cluster:**
-
-```sh
-make uninstall
+Teşhis ve iyileştirme çıktısını inceleyin:
+```bash
+kubectl get healingpolicy default-healer -o yaml
 ```
-
-**UnDeploy the controller from the cluster:**
-
-```sh
-make undeploy
+Test bitiminde bozuk dağıtımı temizleyin:
+```bash
+kubectl delete -f config/samples/chaos-crash-deployment.yaml
 ```
-
-## Project Distribution
-
-Following the options to release and provide this solution to the users.
-
-### By providing a bundle with all YAML files
-
-1. Build the installer for the image built and published in the registry:
-
-```sh
-make build-installer IMG=<some-registry>/k8s-ai-healer:tag
-```
-
-**NOTE:** The makefile target mentioned above generates an 'install.yaml'
-file in the dist directory. This file contains all the resources built
-with Kustomize, which are necessary to install this project without its
-dependencies.
-
-2. Using the installer
-
-Users can just run 'kubectl apply -f <URL for YAML BUNDLE>' to install
-the project, i.e.:
-
-```sh
-kubectl apply -f https://raw.githubusercontent.com/<org>/k8s-ai-healer/<tag or branch>/dist/install.yaml
-```
-
-### By providing a Helm Chart
-
-1. Build the chart using the optional helm plugin
-
-```sh
-kubebuilder edit --plugins=helm/v2-alpha
-```
-
-2. See that a chart was generated under 'dist/chart', and users
-can obtain this solution from there.
-
-**NOTE:** If you change the project, you need to update the Helm Chart
-using the same command above to sync the latest changes. Furthermore,
-if you create webhooks, you need to use the above command with
-the '--force' flag and manually ensure that any custom configuration
-previously added to 'dist/chart/values.yaml' or 'dist/chart/manager/manager.yaml'
-is manually re-applied afterwards.
-
-## Contributing
-// TODO(user): Add detailed information on how you would like others to contribute to this project
-
-**NOTE:** Run `make help` for more information on all potential `make` targets
-
-More information can be found via the [Kubebuilder Documentation](https://book.kubebuilder.io/introduction.html)
-
-## License
-
-Copyright 2026.
-
-Licensed under the Apache License, Version 2.0 (the "License");
-you may not use this file except in compliance with the License.
-You may obtain a copy of the License at
-
-    http://www.apache.org/licenses/LICENSE-2.0
-
-Unless required by applicable law or agreed to in writing, software
-distributed under the License is distributed on an "AS IS" BASIS,
-WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-See the License for the specific language governing permissions and
-limitations under the License.
 
