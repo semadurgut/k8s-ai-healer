@@ -1,0 +1,10 @@
+apiVersion: ops.ai.healer.io/v1alpha1
+kind: HealingPolicy
+metadata:
+  name: default-healer
+  namespace: default
+spec:
+  targetNamespace: default
+  restartThreshold: 2
+  autoHeal: true
+  llmModel: "gemini-3.5-flash-lite"

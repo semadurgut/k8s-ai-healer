@@ -1,0 +1,27 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: broken-payment-api
+  namespace: default
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: broken-payment-api
+  template:
+    metadata:
+      labels:
+        app: broken-payment-api
+    spec:
+      containers:
+        - name: payment-service
+          image: busybox:1.36
+          command:
+            - /bin/sh
+            - -c
+            - |
+              echo "Starting payment-service v1.2..."
+              sleep 3
+              echo "ERROR: dial tcp 10.96.0.42:5432: connect: connection refused"
+              echo "FATAL: unable to initialize PostgreSQL pool, exiting with code 1"
+              exit 1
